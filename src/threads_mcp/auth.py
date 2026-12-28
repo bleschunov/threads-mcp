@@ -8,11 +8,11 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
-import httpx
 import keyring
 from filelock import AsyncFileLock, Timeout
 from pydantic import BaseModel, Field
 
+from threads_mcp.api import Authorization, graph_request
 from threads_mcp.config import Settings
 from threads_mcp.errors import Problem
 
@@ -108,20 +108,13 @@ class Accounts:
 
     async def request(self, path: str, **params: str) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=self.settings.api.timeout) as client:
-                result = await client.get(f"https://graph.threads.com/{path}", params=params)
-            body = result.json()
-            if isinstance(body, dict):
-                if result.is_success and "error" not in body:
-                    return body
-                if result.status_code == 400 or result.status_code == 401:
-                    raise Problem(
-                        "revoked",
-                        "Token invalid or wrong app. Check auth setup and reconnect with auth add.",
-                    )
-        except (httpx.HTTPError, ValueError):
-            pass
-        raise Problem("unavailable", "Cannot verify with Meta. Retry auth doctor.", retryable=True)
+            return await graph_request(self.settings.api, "GET", path, params)
+        except Problem as exc:
+            if exc.code in {"rate_limit_exceeded", "revoked"}:
+                raise
+            raise Problem(
+                "unavailable", "Cannot verify with Meta. Retry auth doctor.", retryable=True
+            ) from None
 
     async def inspect(self, app: str, token: str) -> tuple[Connection, list[str]]:
         debug = await self.request(
@@ -223,20 +216,16 @@ class Accounts:
 
     async def resolve(
         self, account: str, app: str | None, permission: str = "threads_basic"
-    ) -> str:
+    ) -> Authorization:
         async with self.registry() as registry:
             connection = select(registry, account, app)
             try:
                 token, scopes = await self.check(registry, connection)
                 if connection.account != account:
                     raise Problem("unknown_account", "The username changed. Check list_accounts.")
-                if permission not in scopes:
-                    raise Problem(
-                        "missing_permission",
-                        f"Grant {permission} and reconnect with auth add.",
-                        permission=permission,
-                    )
-                return token
+                auth = Authorization(token, frozenset(scopes), account, connection.app)
+                auth.require(permission)
+                return auth
             except Problem as exc:
                 exc.details.update(account=account, app=connection.app)
                 raise
@@ -255,7 +244,10 @@ class Accounts:
                     if {"threads_content_publish", "threads_manage_replies"} <= set(scopes):
                         row["capabilities"].extend(["reply_to_post", "publish_thread"])
                 except Problem as exc:
-                    row.update(status=exc.code, message=exc.message)
+                    if exc.code == "rate_limit_exceeded":
+                        row.update(status="unavailable", **exc.as_dict())
+                    else:
+                        row.update(status=exc.code, message=exc.message)
                 rows.append({**connection.model_dump(), **row})
         return rows
 

@@ -16,6 +16,18 @@ For pull requests, describe the user-visible change, tests and relevant [archite
 
 ## Optional live verification
 
+### Read-only smoke test
+
+Follow [account setup](docs/accounts.md) with a dedicated test account and `threads_basic`. Replace `alice` with its username. If several apps share that username, also set `THREADS_MCP_LIVE_APP` to the app ID. Credentials come from the system keyring.
+
+```sh
+THREADS_MCP_LIVE=1 THREADS_MCP_LIVE_USERNAME=alice uv run --locked pytest tests/test_live.py
+```
+
+This test skips by default and whenever `CI` is set. It runs the installed server over stdio, checks all connected accounts with `list_accounts` and compares the selected identity with `get_profile`. Verification contacts Meta and may update local account metadata or refresh credentials. It creates no posts to clean up.
+
+### Manual publishing and moderation
+
 Only perform these steps manually with a dedicated test account and explicit consent to publish. This makes real posts, consumes quota and may notify people. Keep client confirmation prompts enabled.
 
 1. Follow [account setup](docs/accounts.md). Grant basic, publishing, read and manage replies, insights and delete permissions. Use a second consenting tester to send replies.

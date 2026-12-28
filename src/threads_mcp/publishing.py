@@ -95,9 +95,16 @@ class Post(BaseModel):
         return self
 
 
+def confirmed_id(response: Result, account: str) -> str:
+    identifier = response.get("id")
+    if not isinstance(identifier, str) or not identifier.isascii() or not identifier.isdigit():
+        raise Problem("unknown", "Check recent posts before retrying.", account=account)
+    return identifier
+
+
 async def prepare(api: API, **params: Any) -> str:
     response = await api.post("me/threads", **params)
-    creation_id = str(response["id"])
+    creation_id = confirmed_id(response, api.account)
     while True:
         status = (await api.get(creation_id, fields="status,error_message")).get("status")
         if status == "FINISHED":
@@ -144,8 +151,13 @@ async def publish(
             "Media processing timed out. Check the file and configured timeout.",
             account=api.account,
         ) from None
-    try:
+
+    async def publication_id() -> str:
         response = await api.post("me/threads_publish", creation_id=creation_id)
+        return confirmed_id(response, api.account)
+
+    try:
+        identifier = await publication_id()
     except Problem as exc:
         if exc.code != "unknown":
             raise
@@ -154,17 +166,21 @@ async def publish(
             state = await api.get(creation_id, fields="status")
             if state.get("status") != "PUBLISHED":
                 raise exc
-            response = await api.post("me/threads_publish", creation_id=creation_id)
+            identifier = await publication_id()
         except Problem:
             raise exc from None
-    identifier = response.get("id")
-    if not identifier:
-        raise Problem("unknown", "Check recent posts before retrying.", account=api.account)
+    return {"id": identifier, "permalink": None}
+
+
+async def permalink(api: API, result: Result, *, more_posts: bool = False) -> None:
     try:
-        details = await api.get(identifier, fields="permalink")
-    except Problem:
-        details = {}
-    return {"id": identifier, "permalink": details.get("permalink")}
+        details = await api.get(result["id"], fields="permalink")
+        result["permalink"] = details.get("permalink")
+    except Problem as exc:
+        if exc.code == "rate_limit_exceeded":
+            if more_posts:
+                raise
+            result["warning"] = exc.as_dict()
 
 
 async def limits(api: API, replies: bool) -> Result:
@@ -195,25 +211,38 @@ def local_sources(posts: list[Post]) -> list[str]:
 
 def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> None:
     async def client(account: str, app: str | None) -> API:
-        token = await accounts.resolve(account, app, "threads_content_publish")
-        return API(settings, token, account)
+        auth = await accounts.resolve(account, app, "threads_content_publish")
+        return API(settings, auth)
 
     async def single(
         account: str,
         app: str | None,
-        item: Post,
+        text: str | None,
+        media: list[Media] | None,
+        topic_tag: str | None,
+        reply_control: ReplyControl | None,
+        enable_reply_approvals: bool | None,
         reply_to: str | None = None,
         quote: str | None = None,
     ) -> Result:
+        item = Post(
+            text=text,
+            media=media or [],
+            topic_tag=topic_tag,
+            reply_control=reply_control,
+            enable_reply_approvals=enable_reply_approvals,
+        )
         api = await client(account, app)
         if reply_to is not None:
-            await accounts.resolve(account, app, "threads_manage_replies")
+            api.auth.require("threads_manage_replies")
             reply_to = await post_id(api, reply_to)
         if quote is not None:
             quote = await post_id(api, quote)
         deadline = asyncio.get_running_loop().time() + settings.media.tunnel_timeout
         async with delivery(settings, local_sources([item])) as delivered:
-            return await publish(api, item, delivered, deadline, reply_to, quote)
+            result = await publish(api, item, delivered, deadline, reply_to, quote)
+            await permalink(api, result)
+            return result
 
     @server.tool(annotations=WRITE)
     async def publish_post(
@@ -226,26 +255,15 @@ def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> N
         app: str | None = None,
     ) -> Result:
         """Publish a post on the selected account."""
-        item = Post(
-            text=text,
-            media=media or [],
-            topic_tag=topic_tag,
-            reply_control=reply_control,
-            enable_reply_approvals=enable_reply_approvals,
+        return await single(
+            account, app, text, media, topic_tag, reply_control, enable_reply_approvals
         )
-        return await single(account, app, item)
 
     @server.tool(annotations=READ)
     async def get_publishing_limits(account: str, app: str | None = None) -> Result:
         """Inspect usage, quota and remaining capacity. Null means unavailable."""
         api = await client(account, app)
-        try:
-            await accounts.resolve(account, app, "threads_manage_replies")
-        except Problem as exc:
-            if exc.code != "missing_permission":
-                raise
-            return await limits(api, False)
-        return await limits(api, True)
+        return await limits(api, "threads_manage_replies" in api.auth.scopes)
 
     @server.tool(annotations=WRITE)
     async def publish_thread(
@@ -259,7 +277,7 @@ def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> N
         roots = int(parent is None)
         replies = len(posts) - roots
         if replies:
-            await accounts.resolve(account, app, "threads_manage_replies")
+            api.auth.require("threads_manage_replies")
         quotas = await limits(api, bool(replies))
         for category, required in (("posts", roots), ("replies", replies)):
             if not required:
@@ -282,14 +300,17 @@ def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> N
         published: list[Result] = []
         deadline = asyncio.get_running_loop().time() + settings.media.tunnel_timeout
         async with delivery(settings, local_sources(posts)) as delivered:
-            for index, post in enumerate(posts):
+            for post in posts:
                 try:
                     result = await publish(api, post, delivered, deadline, parent)
+                    published.append(result)
+                    parent = result["id"]
+                    await permalink(api, result, more_posts=len(published) < len(posts))
                 except Problem as exc:
-                    exc.details.update(published=published, failed_index=index, reply_to=parent)
+                    exc.details.update(
+                        published=published, failed_index=len(published), reply_to=parent
+                    )
                     raise
-                published.append(result)
-                parent = result["id"]
         return {"published": published}
 
     @server.tool(annotations=WRITE)
@@ -304,14 +325,16 @@ def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> N
         app: str | None = None,
     ) -> Result:
         """Reply to a post using its ID or Threads permalink."""
-        item = Post(
-            text=text,
-            media=media or [],
-            topic_tag=topic_tag,
-            reply_control=reply_control,
-            enable_reply_approvals=enable_reply_approvals,
+        return await single(
+            account,
+            app,
+            text,
+            media,
+            topic_tag,
+            reply_control,
+            enable_reply_approvals,
+            reply_to=post,
         )
-        return await single(account, app, item, reply_to=post)
 
     @server.tool(annotations=WRITE)
     async def quote_post(
@@ -325,14 +348,9 @@ def register(server: FastMCP[None], accounts: Accounts, settings: Settings) -> N
         app: str | None = None,
     ) -> Result:
         """Publish a quote of a post using its ID or Threads permalink."""
-        item = Post(
-            text=text,
-            media=media or [],
-            topic_tag=topic_tag,
-            reply_control=reply_control,
-            enable_reply_approvals=enable_reply_approvals,
+        return await single(
+            account, app, text, media, topic_tag, reply_control, enable_reply_approvals, quote=post
         )
-        return await single(account, app, item, quote=post)
 
     @server.tool(annotations=WRITE)
     async def repost(account: str, post: str, app: str | None = None) -> Result:

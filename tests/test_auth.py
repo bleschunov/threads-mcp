@@ -100,7 +100,7 @@ async def test_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         await accounts.resolve("alice", None)
     with pytest.raises(Problem, match="threads_content_publish"):
         await accounts.resolve("bob", None, "threads_content_publish")
-    assert await accounts.resolve("bob", "123") == "private-token"
+    assert (await accounts.resolve("bob", "123")).token == "private-token"
 
 
 def test_renewal(tmp_path: Path) -> None:
@@ -174,7 +174,7 @@ async def test_boundary_and_isolation(tmp_path: Path, monkeypatch: pytest.Monkey
     await accounts.setup("9", "secret")
     for token in ("1", "2"):
         await accounts.add("9", token)
-    assert await accounts.resolve("user1", None) == "1"
+    assert (await accounts.resolve("user1", None)).token == "1"
     assert renewals == []
     for status, body in [
         ("expired", {"data": {"is_valid": False, "expires_at": now - 1}}),
@@ -188,9 +188,78 @@ async def test_boundary_and_isolation(tmp_path: Path, monkeypatch: pytest.Monkey
         assert healthy["capabilities"] == ["get_post", "get_profile", "list_posts"]
     responses.clear()
     now += 1
-    assert await accounts.resolve("user1", None) == "fresh"
+    assert (await accounts.resolve("user1", None)).token == "fresh"
     assert renewals == ["1"]
     now += 14 * 86400
     with pytest.raises(Problem, match="expired"):
         await accounts.refresh("user2", None)
     assert renewals == ["1"]
+
+
+async def test_retry_safe_auth_reads_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from threads_mcp.auth import Accounts
+    from threads_mcp.config import Settings
+    from threads_mcp.errors import Problem
+
+    accounts = Accounts(Settings(directory=tmp_path))
+    calls: list[str] = []
+
+    async def send(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append(path)
+        if calls.count(path) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"id": "42"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    for path in ("v1.0/debug_token", "v1.0/me"):
+        assert (await accounts.request(path))["id"] == "42"
+    with pytest.raises(Problem):
+        await accounts.request("refresh_access_token")
+    assert calls.count("/refresh_access_token") == 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 429])
+async def test_auth_throttle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    from threads_mcp.auth import Accounts
+    from threads_mcp.config import Settings
+    from threads_mcp.errors import Problem
+
+    accounts = Accounts(Settings(directory=tmp_path))
+    calls = 0
+
+    async def send(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            status,
+            json={"error": {"code": 4}} if status != 429 else {},
+            headers={"Retry-After": "17"},
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    with pytest.raises(Problem) as limited:
+        await accounts.request("v1.0/debug_token")
+    assert limited.value.code == "rate_limit_exceeded"
+    assert limited.value.details["retry_after_seconds"] == 17
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [(400, 100, "unavailable"), (400, 190, "revoked"), (401, 0, "revoked")],
+)
+async def test_auth_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, code: int, expected: str
+) -> None:
+    from threads_mcp.auth import Accounts
+    from threads_mcp.config import Settings
+    from threads_mcp.errors import Problem
+
+    async def send(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": {"code": code}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    with pytest.raises(Problem) as rejected:
+        await Accounts(Settings(directory=tmp_path)).request("refresh_access_token")
+    assert rejected.value.code == expected

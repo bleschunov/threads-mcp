@@ -41,9 +41,7 @@ async def single(api: API, post: str, metrics: PostMetrics | None) -> dict[str, 
 
 def register(server: FastMCP, accounts: Accounts, settings: Settings) -> None:
     async def client(account: str, app: str | None) -> API:
-        return API(
-            settings, await accounts.resolve(account, app, "threads_manage_insights"), account
-        )
+        return API(settings, await accounts.resolve(account, app, "threads_manage_insights"))
 
     @server.tool(annotations=READ)
     async def get_account_insights(

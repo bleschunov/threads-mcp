@@ -7,6 +7,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from threads_mcp.api import Authorization
 from threads_mcp.auth import Accounts
 from threads_mcp.config import Settings
 
@@ -38,9 +39,9 @@ class Graph:
 
         monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
 
-    async def resolve(self, account: str, app: str | None, permission: str) -> str:
+    async def resolve(self, account: str, app: str | None, permission: str) -> Authorization:
         assert permission == "threads_manage_insights"
-        return "token"
+        return Authorization("token", frozenset({permission}), account, app or "123")
 
     async def call(self, name: str, **params: Any) -> dict[str, Any]:
         response = await self.server.call_tool(

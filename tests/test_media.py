@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import anyio
 import httpx
 import pytest
 from PIL import Image
@@ -145,3 +146,92 @@ async def test_malformed_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(Problem, match="video"):
         async with delivery(settings, [str(path)]):
             pytest.fail()
+
+
+async def test_cancel_scope_stops_stubborn_tunnel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path.resolve()
+    settings = Settings(directory=root, media=Media(allowed_media_dirs=[root]))
+    path = str(photo(root / "photo.jpg"))
+    tunnel = Tunnel(
+        monkeypatch,
+        'import signal;signal.signal(signal.SIGTERM, signal.SIG_IGN);print("https://random.trycloudflare.com",flush=True);time.sleep(30)',
+    )
+    try:
+        with anyio.CancelScope() as scope:
+            async with delivery(settings, [path]):
+                scope.cancel()
+                await anyio.sleep_forever()
+        assert scope.cancelled_caught
+        assert tunnel.processes[0].returncode is not None
+        async with httpx.AsyncClient(trust_env=False) as client:
+            with pytest.raises(httpx.ConnectError):
+                await client.get(tunnel.local)
+    finally:
+        for process in tunnel.processes:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+
+async def test_image_aspect_ratio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path.resolve()
+    settings = Settings(directory=root, media=Media(allowed_media_dirs=[root]))
+    path = root / "wide.png"
+    Image.new("RGB", (101, 10)).save(path)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(Problem, match="10:1"):
+        async with delivery(settings, [str(path)]):
+            pytest.fail()
+
+
+@pytest.mark.parametrize(
+    ("fps", "audio", "sample_size", "accepted"),
+    [
+        (30, b"mp4a", 1000, True),
+        (20, b"mp4a", 1000, False),
+        (61, b"mp4a", 1000, False),
+        (30, b"ac-3", 1000, False),
+        (30, b"mp4a", 500000, False),
+    ],
+)
+async def test_video_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fps: int,
+    audio: bytes,
+    sample_size: int,
+    accepted: bool,
+) -> None:
+    from struct import pack
+
+    def box(name: bytes, payload: bytes) -> bytes:
+        return pack(">I", len(payload) + 8) + name + payload
+
+    duration = bytes(12) + pack(">II", 1000, 1000)
+
+    def track(kind: bytes, codec: bytes, description: bytes, count: int, size: int) -> bytes:
+        sample = box(b"stsd", pack(">II", 0, 1) + box(codec, description))
+        sizes = box(b"stsz", pack(">III", 0, size, count))
+        media = (
+            box(b"mdhd", duration)
+            + box(b"hdlr", bytes(8) + kind)
+            + box(b"minf", box(b"stbl", sample + sizes))
+        )
+        return box(b"trak", box(b"mdia", media))
+
+    video = track(b"vide", b"avc1", bytes(24) + pack(">HH", 640, 480), fps, sample_size)
+    sound = track(b"soun", audio, bytes(16) + pack(">HHHHI", 2, 16, 0, 0, 48000 << 16), 48, 200)
+    movie = box(b"moov", box(b"mvhd", duration) + video + sound)
+    root = tmp_path.resolve()
+    path = root / "test.mp4"
+    path.write_bytes(
+        box(b"ftyp", b"mp42" + bytes(4) + b"isommp42") + movie + box(b"mdat", bytes(100))
+    )
+    settings = Settings(directory=root, media=Media(allowed_media_dirs=[root]))
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(Problem) as error:
+        async with delivery(settings, [str(path)]):
+            pytest.fail()
+    assert error.value.code == ("tunnel_unavailable" if accepted else "invalid_media")

@@ -18,7 +18,7 @@ def register(server: FastMCP, accounts: Accounts, settings: Settings) -> None:
     @server.tool(annotations=WRITE)
     async def delete_post(account: str, post: str, app: str | None = None) -> dict[str, Any]:
         """Permanently delete exactly one post you own."""
-        api = API(settings, await accounts.resolve(account, app, "threads_delete"), account)
+        api = API(settings, await accounts.resolve(account, app, "threads_delete"))
         target = await post_id(api, post)
         result = await api.delete(target)
         if result.get("success") is not True or str(result.get("deleted_id", target)) != target:
@@ -36,7 +36,7 @@ def register(server: FastMCP, accounts: Accounts, settings: Settings) -> None:
         app: str | None = None,
     ) -> dict[str, Any]:
         """Page through replies awaiting approval for your post."""
-        api = API(settings, await accounts.resolve(account, app, "threads_read_replies"), account)
+        api = API(settings, await accounts.resolve(account, app, "threads_read_replies"))
         target = await post_id(api, post)
         return page(
             await api.get(
@@ -49,7 +49,7 @@ def register(server: FastMCP, accounts: Accounts, settings: Settings) -> None:
         )
 
     async def change(account: str, app: str | None, reply: str, **decision: bool) -> dict[str, Any]:
-        api = API(settings, await accounts.resolve(account, app, "threads_manage_replies"), account)
+        api = API(settings, await accounts.resolve(account, app, "threads_manage_replies"))
         target = await post_id(api, reply)
         edge = "manage_reply" if "hide" in decision else "manage_pending_reply"
         try:

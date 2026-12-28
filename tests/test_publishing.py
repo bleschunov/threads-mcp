@@ -7,9 +7,9 @@ import httpx
 import pytest
 from mcp.types import CallToolResult
 
+from threads_mcp.api import Authorization
 from threads_mcp.auth import Accounts
 from threads_mcp.config import Settings
-from threads_mcp.errors import Problem
 from threads_mcp.server import create_server
 
 
@@ -18,10 +18,11 @@ class Author(Accounts):
 
     async def resolve(
         self, account: str, app: str | None, permission: str = "threads_basic"
-    ) -> str:
-        if self.denied == permission:
-            raise Problem("missing_permission", "Grant permission.")
-        return "token"
+    ) -> Authorization:
+        scopes = {permission, "threads_manage_replies", "threads_profile_discovery"} - {self.denied}
+        auth = Authorization("token-" + account, frozenset(scopes), account, app or "123")
+        auth.require(permission)
+        return auth
 
 
 class Publisher:
@@ -113,12 +114,13 @@ async def test_missing_permission(publisher: Publisher) -> None:
 
 
 @pytest.mark.parametrize("status", ["PUBLISHED", "FINISHED"])
-async def test_uncertain_publish(publisher: Publisher, status: str) -> None:
+@pytest.mark.parametrize("response", [httpx.ReadTimeout("lost"), {}, {"id": []}])
+async def test_uncertain_publish(publisher: Publisher, status: str, response: object) -> None:
     publisher.responses.extend(
         [
             {"id": "9"},
             {"status": "FINISHED"},
-            httpx.ReadTimeout("lost"),
+            response,
             {"status": status},
             {"id": "1"},
             {"permalink": "link"},
@@ -317,3 +319,60 @@ async def test_inspect_limits_without_reply_permissions(publisher: Publisher) ->
     publisher.responses.append(quota())
     result = await publisher.call("get_publishing_limits")
     assert result["posts"]["remaining"] == 10 and result["replies"] is None
+
+
+async def test_reply_checks_both_grants_once(
+    publisher: Publisher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import keyring
+
+    credentials: dict[str, str] = {}
+    monkeypatch.setattr(
+        keyring, "set_password", lambda service, key, value: credentials.__setitem__(key, value)
+    )
+    monkeypatch.setattr(keyring, "get_password", lambda service, key: credentials.get(key))
+    accounts = Accounts(publisher.accounts.settings)
+    inspect = [
+        {
+            "data": {
+                "is_valid": True,
+                "expires_at": int(time.time()) + 5184000,
+                "scopes": ["threads_content_publish", "threads_manage_replies"],
+            }
+        },
+        {"id": "10", "username": "alex"},
+    ]
+    publisher.responses.extend([*inspect, *inspect, *published("1")])
+    await accounts.setup("123", "secret")
+    await accounts.add("123", "token")
+    publisher.paths.clear()
+    publisher.server = create_server(accounts.settings, accounts)
+    result = await publisher.call("reply_to_post", post="17", text="reply")
+    assert publisher.paths.count("/v1.0/debug_token") == 1
+    assert result["id"] == "1"
+
+
+async def test_missing_container_id_preserves_progress(publisher: Publisher) -> None:
+    publisher.responses.extend([quota(), *published("1"), {}])
+    result = await publisher.call("publish_thread", posts=[{"text": "ok"}] * 2)
+    assert result["failed_index"] == 1 and result["reply_to"] == "1"
+    assert result["published"][0]["id"] == "1"
+    assert len(publisher.writes) == 3
+
+
+async def test_throttled_permalink_stops_before_next_post(publisher: Publisher) -> None:
+    publisher.responses.extend(
+        [
+            quota(),
+            *published("1")[:-1],
+            httpx.Response(429, headers={"Retry-After": "9"}),
+            *published("2"),
+        ]
+    )
+    result = await publisher.call("publish_thread", posts=[{"text": "ok"}] * 2)
+    assert result["retry_after_seconds"] == 9
+    assert result["failed_index"] == 1 and result["reply_to"] == "1"
+    assert result["published"] == [{"id": "1", "permalink": None}]
+    assert len(publisher.writes) == 2

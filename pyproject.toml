@@ -7,6 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
+    "anyio>=4",
     "filelock>=3.16",
     "filetype>=1.2",
     "httpx>=0.28,<1",

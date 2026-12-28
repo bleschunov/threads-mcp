@@ -44,6 +44,8 @@ async def post_id(api: API, post: str) -> str:
     if match:
         username, code = match.groups()
         own = username.lower() == api.account.lstrip("@").lower()
+        if not own:
+            api.auth.require(PUBLIC)
         cursor = None
         for _ in range(5):
             data = page(
@@ -70,7 +72,7 @@ async def post_id(api: API, post: str) -> str:
 
 def register(server: FastMCP, accounts: Accounts, settings: Settings) -> None:
     async def client(account: str, app: str | None, permission: str = "threads_basic") -> API:
-        return API(settings, await accounts.resolve(account, app, permission), account)
+        return API(settings, await accounts.resolve(account, app, permission))
 
     @server.tool(annotations=READ)
     async def get_profile(

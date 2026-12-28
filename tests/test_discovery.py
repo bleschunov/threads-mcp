@@ -6,6 +6,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from threads_mcp.api import Authorization
 from threads_mcp.auth import Accounts
 from threads_mcp.config import Settings
 from threads_mcp.errors import Problem
@@ -36,10 +37,13 @@ class Graph:
 
     async def resolve(
         self, account: str, app: str | None, permission: str = "threads_basic"
-    ) -> str:
-        if self.missing == permission:
-            raise Problem("missing_permission", "Grant access.")
-        return "token-" + account
+    ) -> Authorization:
+        scopes = {permission, "threads_manage_replies", "threads_profile_discovery"} - {
+            self.missing
+        }
+        auth = Authorization("token-" + account, frozenset(scopes), account, app or "123")
+        auth.require(permission)
+        return auth
 
     async def call(self, name: str, account: str = "alex", **params: Any) -> dict[str, Any]:
         result = await self.server.call_tool(name, dict(account=account, **params))
@@ -70,7 +74,7 @@ async def test_profile(graph: Graph) -> None:
 async def test_retries_and_write_uncertainty(graph: Graph) -> None:
     from threads_mcp.api import API
 
-    api = API(graph.settings, "secret", "alex")
+    api = API(graph.settings, Authorization("secret", frozenset(), "alex", "123"))
     graph.responses.extend(
         [
             httpx.ReadTimeout("private"),
@@ -270,3 +274,10 @@ async def test_decisions(moderation: Graph) -> None:
     with pytest.raises(ToolError, match="Grant"):
         await graph.call("ignore_reply", reply="5")
     assert len(graph.requests) == 7
+
+
+async def test_public_permalink_requires_discovery(graph: Graph) -> None:
+    graph.missing = "threads_profile_discovery"
+    with pytest.raises(ToolError, match="threads_profile_discovery"):
+        await graph.call("get_post", post="https://threads.com/@sam/post/Abc")
+    assert not graph.requests
