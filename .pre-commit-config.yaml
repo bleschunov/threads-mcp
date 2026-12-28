@@ -1,4 +1,3 @@
-# Установка: `make hooks`. Ручной прогон: `uv run pre-commit run --all-files`.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -6,14 +5,11 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
-        # Тег !reset понимает только Docker Compose, YAML-парсер на нём падает.
-        exclude: ^server/compose\.override\.yaml$
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files
         args: ["--maxkb=1024"]
 
-  # Версии ruff и mypy — из uv.lock, те же, что в `make check` и CI.
   - repo: local
     hooks:
       - id: ruff-check

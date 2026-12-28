@@ -1,56 +1,69 @@
-"""Точка входа: читает настройки, настраивает логи и запускает процесс."""
+"""Console entry point."""
 
+import argparse
 import asyncio
+import json
 import logging
-import signal
 import sys
 
-from threads_mcp.config import ConfigError, Settings
-from threads_mcp.db import create_engine, migrate
+from threads_mcp.config import Settings
+from threads_mcp.errors import Problem
 from threads_mcp.log import configure_logging
 
-logger = logging.getLogger(__name__)
 
-
-async def run(settings: Settings, stop: asyncio.Event) -> None:
-    """Работает, пока не выставлен `stop`. Здесь собираются адаптеры и ядро."""
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
-        # Адаптерам передаётся фабрика сессий: db.create_sessionmaker(engine).
-        logger.info(
-            "Процесс запущен",
-            extra={
-                "event": "started",
-                "log_level": settings.log_level,
-                "database": engine.dialect.name,
-            },
+async def dispatch(args: list[str]) -> int:
+    if args and args[0] != "auth":
+        parser = argparse.ArgumentParser(
+            prog="threads-mcp",
+            description="Serve Threads over stdio. Run threads-mcp auth --help to manage accounts.",
         )
-        async with asyncio.TaskGroup():
-            # tg.create_task(...) — фоновые задачи процесса.
-            await stop.wait()
-    finally:
-        await engine.dispose()
-    logger.info("Процесс остановлен", extra={"event": "stopped"})
+        if args[0] in ("-h", "--help"):
+            parser.print_help()
+            return 0
+        parser.error("Use threads-mcp auth --help to manage accounts.")
 
+    settings = Settings.load()
+    configure_logging(level=settings.logging.level)
+    if args:
+        from threads_mcp.cli import run
 
-async def serve(settings: Settings) -> None:
-    """Запускает `run` и останавливает его по SIGINT или SIGTERM."""
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for number in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(number, stop.set)
-    await run(settings, stop)
+        return await run(settings, args)
+
+    from threads_mcp.auth import Accounts
+    from threads_mcp.server import create_server
+
+    accounts = Accounts(settings)
+    server = create_server(settings, accounts)
+    await accounts.verify()
+
+    async def renew() -> None:
+        while True:
+            await asyncio.sleep(24 * 60 * 60)
+            try:
+                await accounts.verify()
+            except Problem:
+                logging.getLogger(__name__).warning("Periodic credential check failed")
+
+    async with asyncio.TaskGroup() as tasks:
+        renewal = tasks.create_task(renew())
+        try:
+            await server.run_stdio_async()
+        finally:
+            renewal.cancel()
+    return 0
 
 
 def main() -> None:
-    """Читает настройки, применяет миграции и запускает процесс.
-
-    `docker stop` завершает процесс штатно.
-    """
     try:
-        settings = Settings.load()
-    except ConfigError as error:
-        sys.exit(f"Ошибка конфигурации: {error}")
-    configure_logging(level=settings.log_level)
-    migrate(settings.database_url.get_secret_value())
-    asyncio.run(serve(settings))
+        status = asyncio.run(dispatch(sys.argv[1:]))
+    except KeyboardInterrupt:
+        status = 130
+    except Exception as exc:
+        message = (
+            exc.message
+            if isinstance(exc, Problem)
+            else "Unexpected error. Check your local installation and configuration."
+        )
+        print(json.dumps({"level": "ERROR", "message": message}), file=sys.stderr)
+        status = 1
+    raise SystemExit(status)

@@ -1,54 +1,63 @@
-"""Настройки процесса из окружения и необязательного файла `.env`."""
+"""Per-user preferences, read without touching credentials."""
 
+import os
+import tomllib
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from platformdirs import user_config_path
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-
-class ConfigError(Exception):
-    """В окружении нет пригодной конфигурации."""
+from threads_mcp.errors import Problem
 
 
-class DatabaseSettings(BaseSettings):
-    """Подключение к базе: его читают и процесс, и Alembic из командной строки.
-
-    Поле читается из переменной окружения с тем же именем в верхнем регистре
-    (`database_url` из `DATABASE_URL`). Переменная окружения важнее строки в `.env`.
-    """
-
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-        frozen=True,
-    )
-
-    database_url: SecretStr = SecretStr("sqlite+aiosqlite:///data/app.db")
-    """URL SQLAlchemy, драйвер aiosqlite. Путь после `///` — от рабочего каталога."""
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
-class Settings(DatabaseSettings):
-    """Всё, что процессу нужно знать до старта."""
+class Logging(Preferences):
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "WARNING"
 
-    api_token: Annotated[SecretStr, Field(min_length=1)]
-    """Пример секрета: SecretStr не попадает в repr и логи."""
-    log_level: str = "INFO"
+
+class Media(Preferences):
+    allowed_media_dirs: list[Path] = Field(default_factory=list)
+    tunnel_timeout: float = Field(default=300, gt=0, strict=True)
+
+    @field_validator("allowed_media_dirs")
+    @classmethod
+    def absolute_dirs(cls, paths: list[Path]) -> list[Path]:
+        expanded = [path.expanduser() for path in paths]
+        if not all(path.is_absolute() for path in expanded):
+            raise ValueError("Use absolute paths for allowed_media_dirs")
+        return expanded
+
+
+class API(Preferences):
+    timeout: float = Field(default=30, gt=0, strict=True)
+    max_retries: int = Field(default=3, ge=0, le=3, strict=True)
+
+
+class Settings(Preferences):
+    directory: Path
+    logging: Logging = Field(default_factory=Logging)
+    media: Media = Field(default_factory=Media)
+    api: API = Field(default_factory=API)
 
     @classmethod
-    def load(cls, env_file: Path | None = Path(".env")) -> Self:
-        """Читает настройки; ошибка называет все непригодные переменные.
-
-        Args:
-            env_file: Файл `.env` помимо окружения, `None` — без файла.
-
-        Raises:
-            ConfigError: Обязательная переменная отсутствует, пуста или имеет неверный вид.
-        """
+    def load(cls) -> Self:
+        directory = Path(
+            os.environ.get("THREADS_MCP_CONFIG_DIR")
+            or user_config_path("threads-mcp", appauthor=False)
+        )
         try:
-            return cls(_env_file=env_file)
-        except ValidationError as error:
-            names = sorted({str(problem["loc"][0]).upper() for problem in error.errors()})
-            message = f"непригодные переменные окружения: {', '.join(names)}"
-            raise ConfigError(message) from None
+            with (directory / "config.toml").open("rb") as file:
+                preferences = tomllib.load(file)
+            if "directory" in preferences:
+                raise ValueError
+            return cls(directory=directory, **preferences)
+        except FileNotFoundError:
+            return cls(directory=directory)
+        except (ValueError, RuntimeError, OSError):
+            raise Problem(
+                "invalid_config", "Check config.toml syntax, permissions and preference values."
+            ) from None

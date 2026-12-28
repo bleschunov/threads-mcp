@@ -1,12 +1,7 @@
-## Проверки
+## Checks
 
-`make check` — ruff, mypy, pytest с порогом покрытия 80%. Перед коммитом он должен быть зелёным.
-
-## База
-
-Схема — только через Alembic: изменил модели → `make migration name=...` → прочитал и поправил
-миграцию. Таблицы не создаются через `metadata.create_all`, применённые миграции не
-редактируются. Подробности — README, раздел «База и миграции».
+Run `make check` before committing. It runs Ruff, strict mypy and pytest with
+an 80% coverage floor. Keep tests isolated from real credentials and Meta.
 
 ## Agent skills
 

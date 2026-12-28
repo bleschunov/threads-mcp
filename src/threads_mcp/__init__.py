@@ -1,1 +1,1 @@
-"""TODO: что это за пакет."""
+"""Local Threads MCP server and account administration."""

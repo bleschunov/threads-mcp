@@ -1,51 +1,80 @@
-# threads-mcp
+# Threads MCP
 
-Каркас MCP-сервера для Threads на Python 3.14. При запуске сервис применяет
-миграции SQLite и ждёт сигнала остановки. Подключение к Threads и инструменты
-MCP пока не реализованы.
+Use Threads from a local MCP client. Choose a connected account by username on every call, browse posts, publish a mixed-media thread, moderate replies and compare insights. Your Meta app credentials stay in your OS keyring. The server runs over stdio and sends requests to the official Threads API.
 
-## Быстрый старт
+## Quick start
 
-Установите [uv](https://docs.astral.sh/uv/) и выполните в корне проекта
+Use Python 3.12–3.14 on macOS, Linux or Windows with [uv](https://docs.astral.sh/uv/getting-started/installation/) and a working OS keyring. [Register a personal Threads app and obtain a long-lived user token](docs/accounts.md). On Linux, unlock a supported keyring such as Secret Service in the desktop session.
 
-```bash
-API_TOKEN=local-demo uv run --frozen threads-mcp
+Once the release is on PyPI, install the distribution explicitly. Another package owns the bare name on PyPI.
+
+```sh
+uv tool install bleschunov-threads-mcp
+threads-mcp auth setup
+threads-mcp auth add
+threads-mcp auth doctor
 ```
 
-Для проверки запуска достаточно тестового значения `API_TOKEN`.
-Остановить процесс можно через Ctrl+C.
+Before publication, run `uv tool install .` from this checkout instead of the first command. If the executable isn't on PATH, run `uv tool update-shell` and reopen the terminal. To run directly from PyPI without installing the command, use `uvx --from bleschunov-threads-mcp threads-mcp auth setup` and the same prefix for every command, including the server.
 
-Для запуска через Docker скопируйте `.env.example` в `.env`, задайте
-`API_TOKEN=local-demo` и выполните `docker compose up --build`.
+Enter the app secret and token only at the hidden terminal prompts. Never include them in client configuration or chat. Use the same OS user and keyring for setup and the MCP client.
 
-## Разработка
+## Connect a client
 
+The installed `threads-mcp` command with no arguments starts the server. The client launches it. Choose one setup below and restart the client. Keep client confirmations enabled for publishing, moderation and deletion.
+
+### Claude Code
+
+Register a [local stdio server](https://code.claude.com/docs/en/mcp) and check it with `/mcp`.
+
+```sh
+claude mcp add --transport stdio threads -- threads-mcp
 ```
-make sync     # uv sync: зависимости и dev-инструменты
-make hooks    # pre-commit
-make check    # ruff, mypy, pytest + покрытие — то же, что в CI
-make format
+
+### Codex
+
+Register the [MCP server](https://developers.openai.com/codex/mcp/) and check the list.
+
+```sh
+codex mcp add threads -- threads-mcp
+codex mcp list
 ```
 
-## База и миграции
+### Claude Desktop and Cursor
 
-SQLite через SQLAlchemy (async, aiosqlite). В контейнере база — `/data/app.db` в томе `app-data`,
-при `uv run` — `data/app.db`.
+Merge this entry into your existing `mcpServers` object, preserving other servers.
 
-Схема меняется только миграциями Alembic (`src/threads_mcp/migrations/`):
+```json
+{
+  "mcpServers": {
+    "threads": {
+      "command": "threads-mcp",
+      "args": []
+    }
+  }
+}
+```
 
-1. Поменять модели (`Base` в `src/threads_mcp/db.py`; модели из других модулей
-   импортировать в `migrations/env.py`).
-2. `make migration name=add_users` — Alembic сравнит модели со схемой и запишет миграцию
-   в `migrations/versions/`. Её нужно прочитать и поправить: autogenerate не видит
-   переименований и не переносит данные.
-3. `make check` — тест `test_migrations_match_models` падает, если миграцию забыли.
+- In [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), open Settings → Developer → Edit Config to edit `claude_desktop_config.json`. Fully quit and reopen the app.
+- For [Cursor](https://cursor.com/docs/context/mcp), use `~/.cursor/mcp.json` for all projects or `.cursor/mcp.json` in a trusted project. Check the server is enabled.
 
-Процесс применяет миграции сам при старте. Вручную: `make migrate` (база из `DATABASE_URL`),
-откат — `uv run alembic downgrade -1`.
+If a GUI cannot find the executable, use the full path from `command -v threads-mcp` on macOS or Linux, or `(Get-Command threads-mcp).Source` in PowerShell. Escape Windows backslashes in JSON. With uvx, set `command` to the absolute path of uvx and `args` to `["--from", "bleschunov-threads-mcp", "threads-mcp"]`.
 
-## CI
+## First session
 
-GitHub Actions запускает `make check` и сборку Docker-образа при пуше в
-`main` и для pull request. Для публикации образа в GHCR запустите
-workflow CI вручную из ветки `main`.
+Ask the client to run `list_accounts`. Choose an active username and try “Use account alice to show my last five posts and compare views for the two most recent posts.” If a username matches several connections, specify the returned app ID. Check [the tool guide](docs/tools.md) before enabling writes.
+
+Local files are disabled by default. [Media setup](docs/media.md) explains how a temporary public URL exposes each selected file. Public media URLs work without a tunnel.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| No tools | Run `threads-mcp --help`, check the executable path and restart the client. A bare server waiting for stdio is normal. |
+| No account or unavailable | Run `threads-mcp auth list` and `threads-mcp auth doctor`. Check keyring access, network and [configuration directory](docs/architecture.md). |
+| Expired, revoked or missing permission | Renew the grant in Meta and repeat `threads-mcp auth add`. Check the current username after a rename. |
+| Post or conversation inaccessible | Use a numeric ID. Check [visibility and permalink limits](docs/discovery.md). |
+| Rate limited | Wait for the reported retry interval or check the publishing quota. |
+| Write outcome unknown | Inspect recent posts or reply state before retrying. Preserve all confirmed IDs. |
+
+See [configuration](docs/architecture.md), [contributing](CONTRIBUTING.md), [release verification](docs/release.md), [changes](CHANGELOG.md) and the [MIT license](LICENSE).

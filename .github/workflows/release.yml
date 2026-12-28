@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.13"
+      - name: Verify release tag
+        run: |
+          version=$(uv version --short)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - run: uv build --no-sources
+      - name: Verify the source archive and installed wheel
+        run: |
+          uv venv --python 3.13 .smoke
+          uv pip install --python .smoke/bin/python dist/*.whl
+          .smoke/bin/python -I - <<'PY'
+          import os
+          import tarfile
+          from importlib import metadata
+          from pathlib import Path
+          import threads_mcp
+
+          dist = metadata.distribution("bleschunov-threads-mcp")
+          assert dist.metadata["Name"] == "bleschunov-threads-mcp"
+          assert dist.metadata["License-Expression"] == "MIT"
+          assert dist.version == os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          assert any(str(path).endswith("/licenses/LICENSE") for path in dist.files)
+          assert any(ep.name == "threads-mcp" and ep.value == "threads_mcp.main:main"
+                     for ep in dist.entry_points.select(group="console_scripts"))
+          [source] = Path("dist").glob("*.tar.gz")
+          with tarfile.open(source) as archive:
+              root = f"bleschunov_threads_mcp-{dist.version}"
+              for name in ("LICENSE", "pyproject.toml", "src/threads_mcp/__init__.py"):
+                  assert archive.getmember(f"{root}/{name}").isfile()
+          PY
+          .smoke/bin/threads-mcp --help
+          .smoke/bin/threads-mcp auth --help
+      - uses: actions/upload-artifact@v7
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/bleschunov-threads-mcp/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,14 +1,11 @@
-# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
 build/
 dist/
 
-# Виртуальное окружение
 .venv/
 
-# Кэши инструментов и покрытие
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
@@ -17,21 +14,16 @@ dist/
 coverage.xml
 htmlcov/
 
-# Секреты
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 
-# Claude Code: локальные настройки и рабочие копии агентов
 .claude/settings.local.json
 .claude/worktrees/
 
-# IDE / ОС
 .idea/
 .vscode/
 .DS_Store
 
-# Локальные данные
 data/
