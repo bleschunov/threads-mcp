@@ -1,0 +1,156 @@
+[project]
+name = "threads-mcp"
+version = "0.1.0"
+description = "MCP server for Threads"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "aiosqlite>=0.22",
+    "alembic>=1.18",
+    "pydantic-settings>=2.16",
+    "sqlalchemy[asyncio]>=2.1",
+]
+
+[project.scripts]
+threads-mcp = "threads_mcp.main:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2",
+    "pre-commit>=4",
+    "pytest>=9",
+    "pytest-asyncio>=1.4",
+    "pytest-cov>=7",
+    "ruff>=0.17",
+]
+
+# ---------------------------------------------------------------- ruff
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+output-format = "concise"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D203",    # конфликтует с D211
+    "D213",    # конфликтует с D212
+    "COM812",  # конфликтует с ruff format
+    "CPY001",  # закрытые репозитории: копирайт-шапка не нужна
+    # Кириллица в строках, docstrings и комментариях — норма.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Миграции — не пакет, а каталог, который Alembic загружает сам.
+"src/*/migrations/**" = [
+    "INP001",  # не пакет
+    "TC003",   # Sequence в аннотациях миграции — стиль Alembic
+    "D400",    # первая строка docstring — сообщение `alembic revision -m` как есть
+    "D415",
+]
+"tests/**" = [
+    "INP001",  # tests/ не пакет (importlib mode)
+    "S101",    # assert
+    "PLR2004", # магические числа
+    "D",       # docstrings
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# Structured concurrency: задачи живут только внутри asyncio.TaskGroup.
+"asyncio.create_task".msg = "Используйте asyncio.TaskGroup."
+"asyncio.ensure_future".msg = "Используйте asyncio.TaskGroup."
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 12
+max-returns = 4
+max-statements = 50
+
+[tool.ruff.format]
+docstring-code-format = true
+line-ending = "lf"
+
+# ---------------------------------------------------------------- alembic
+
+# Для команды `alembic` в разработке. Процесс применяет миграции без этого файла
+# (db.alembic_config), URL базы — из DATABASE_URL.
+[tool.alembic]
+script_location = "%(here)s/src/threads_mcp/migrations"
+# Дата в имени: каталог versions/ сортируется в порядке создания миграций.
+file_template = "%%(year)d_%%(month).2d_%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)s_%%(slug)s"
+
+# Сгенерированная миграция сразу проходит ruff, как остальной код.
+[[tool.alembic.post_write_hooks]]
+name = "ruff_check"
+type = "module"
+module = "ruff"
+options = "check --fix --quiet REVISION_SCRIPT_FILENAME"
+
+[[tool.alembic.post_write_hooks]]
+name = "ruff_format"
+type = "module"
+module = "ruff"
+options = "format --quiet REVISION_SCRIPT_FILENAME"
+
+# ---------------------------------------------------------------- mypy
+
+[tool.mypy]
+python_version = "3.14"
+files = ["src", "tests"]
+strict = true
+warn_unreachable = true
+disallow_any_explicit = true
+extra_checks = true
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+    "truthy-iterable",
+    "unused-awaitable",
+    "possibly-undefined",
+    "deprecated",
+    "explicit-override",
+    "mutable-override",
+]
+plugins = ["pydantic.mypy"]
+
+# ---------------------------------------------------------------- pytest и покрытие
+
+[tool.pytest.ini_options]
+minversion = "9"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-config", "--strict-markers", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = ["error"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.coverage.run]
+branch = true
+source = ["threads_mcp"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]

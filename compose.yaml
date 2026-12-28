@@ -1,0 +1,20 @@
+# Локально: `docker compose up --build`. Настройки — из .env рядом (см. .env.example).
+# Миграции Alembic процесс применяет сам при старте.
+services:
+  app:
+    image: ghcr.io/bleschunov/threads-mcp:latest
+    build: .
+    # По этому имени контейнер находят общий Caddy и логи; у разных проектов оно разное.
+    container_name: threads-mcp
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # База SQLite (DATABASE_URL=sqlite+aiosqlite:////data/app.db в образе).
+      - app-data:/data
+    # SIGTERM выставляет stop в main.run; времени на штатную остановку хватает.
+    stop_grace_period: 30s
+
+volumes:
+  app-data:

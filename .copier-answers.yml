@@ -1,0 +1,10 @@
+_commit: v0.3.0
+_src_path: git@github.com:bleschunov/python-template.git
+aws_region: eu-central-1
+database: sqlite
+description: MCP server for Threads
+domain: ''
+github_owner: bleschunov
+log_group: /threads-mcp
+package_name: threads_mcp
+project_name: threads-mcp
